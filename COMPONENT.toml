@@ -1,0 +1,16 @@
+[component]
+name = "SigmaOS-dpkg-split"
+tier = 2
+stability = "beta"
+language = "rust"
+description = "dpkg-split(1)-compatible .deb archive splitter/joiner (-s/-j/-I/-a/-l/-d)"
+upstream = []
+
+[contract]
+provides = ["dpkg-split", "sigmaos-dpkg-split"]
+depends_on = ["SigmaOS-dpkg"]
+
+[maturity]
+status = "Implemented"
+test_evidence = "cargo test; differential vs dpkg-split 1.22.6"
+next_milestone = "--root path edge cases, depot compaction corner cases"

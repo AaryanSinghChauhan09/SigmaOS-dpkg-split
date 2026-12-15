@@ -1,0 +1,31 @@
+[package]
+name = "sigmaos-dpkg-split"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+authors = ["SigmaOS Contributors"]
+description = "dpkg-split(1)-compatible .deb archive splitter/joiner"
+repository = "https://github.com/AaryanSinghChauhan09/SigmaOS-dpkg-split"
+license = "GPL-3.0-or-later"
+keywords = ["sigmaos", "os", "systems"]
+categories = ["os"]
+publish = false
+
+[lib]
+name = "sigmaos_dpkg_split"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+sigmaos_dpkg = { path = "../SigmaOS-dpkg" }
+md-5 = "0.10"
+thiserror = "1.0"
+
+[dev-dependencies]
+tempfile = "3"
+pretty_assertions = "1.4"
+tar = "0.4"
+
+[[bin]]
+name = "dpkg-split"
+path = "src/main.rs"

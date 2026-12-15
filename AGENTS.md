@@ -1,0 +1,41 @@
+# AGENTS.md — SigmaOS-dpkg-split
+
+## Build & Test
+
+```sh
+cargo build
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+## Rules
+
+- No unsafe code (`#![forbid(unsafe_code)]`).
+- No hardcoded secrets — env vars or secret manager only.
+- GPL-3.0-or-later. SigmaOS identity only; no upstream project references.
+- Single `main` branch; feature branches only for work needing tests.
+- Tests follow AAA pattern.
+- Component manifest: `COMPONENT.toml`. Interconnect: `tools-sigmaos.sh`.
+- NO DEMO & NO STUB — real working code only.
+
+## Component notes
+
+- `dpkg-split(1)`-compatible: `-s/--split` (`--partsize`, `-a/--arch`,
+  `--msdos`, `-o` prefix, `--nocheck`), `-j/--join` (`-o`), `-I/--info`,
+  `-a/--auto` depot accumulation, `-l/--listq`, `-d/--discard`,
+  `--depotdir`/`--admindir` (`<admindir>/parts/` + `<admindir>/parts/parts/`
+  depot layout), `--search`-style admitdir resolution.
+- `src/lib.rs` owns ar/tar handling (via `sigmaos_dpkg::DebArchive`),
+  the `debian-split` descriptor format (`2.1`), split/join/info/discard,
+  and the depot state machine (`auto_accumulate`, `list_depot`,
+  `depot_dir`). `src/main.rs` is the CLI with reference-faithful
+  diagnostics (`still want N and M`, `part N is missing`, `file 'x' is
+  not an archive part`).
+- Split parts are themselves ar archives (`debian-split` + `data.N`
+  holding a raw byte slice of the original `.deb`); joining verifies
+  package/version/arch/md5/length/every identity before reassembly.
+- Differential contract: stdout/stderr/rc and generated part bytes must
+  match the reference tool for the supported option surface; extend
+  `tests/` fixtures when adding flags.
+- Depends on `sigmaos_dpkg` (`../SigmaOS-dpkg`) for `.deb` ar parsing.
