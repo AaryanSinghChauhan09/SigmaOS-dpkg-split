@@ -2,8 +2,8 @@
 //! dpkg-split — split/join `.deb` archives into transport-sized parts.
 
 use sigmaos_dpkg_split::{
-    auto_accumulate_events, depot_dir, discard, info_text, join_parts_events, list_depot,
-    read_part, split_file_events, AutoOutcome, JoinEvent, SplitError, SplitEvent,
+    auto_accumulate, depot_dir, discard, info_text, join_parts_events, list_depot, read_part,
+    split_file_events, AutoOutcome, JoinEvent, SplitError, SplitEvent,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -293,15 +293,14 @@ fn run(cli: &Cli) -> u8 {
             }
             let paths: Vec<PathBuf> = cli.operands.iter().map(PathBuf::from).collect();
             let mut ev = |e: JoinEvent| {
-                if let JoinEvent::Header { package, total } = e {
-                    let n = if total == 1 {
-                        "1 part".to_string()
-                    } else {
-                        format!("{total} parts")
-                    };
-                    print!("Putting package {package} together from {n}: ");
-                    let _ = std::io::stdout().flush();
-                }
+                let JoinEvent::Header { package, total } = e;
+                let n = if total == 1 {
+                    "1 part".to_string()
+                } else {
+                    format!("{total} parts")
+                };
+                print!("Putting package {package} together from {n}: ");
+                let _ = std::io::stdout().flush();
             };
             match join_parts_events(&paths, cli.output.as_deref(), Some(&mut ev)) {
                 Ok((pkg, _out, total)) => {
