@@ -17,7 +17,7 @@ path = "src/lib.rs"
 crate-type = ["rlib"]
 
 [dependencies]
-sigmaos_dpkg = { path = "../SigmaOS-dpkg" }
+sigmaos_dpkg = { git = "https://github.com/AaryanSinghChauhan09/SigmaOS-dpkg.git", rev = "2a8837f96629b76f0678b3a10347ddfca776ec1f" }
 md-5 = "0.10"
 thiserror = "1.0"
 
