@@ -69,6 +69,34 @@ pub enum SplitError {
     /// Input is not a readable `.deb`; report mirrors the reference
     /// tool's `dpkg-deb --info` pipe diagnostics.
     NotDebInfo(String),
+    /// A part file could not be created during `-s`.
+    CreateFailed {
+        /// Target path.
+        path: PathBuf,
+        /// strerror-style message.
+        msg: String,
+    },
+    /// The joined output file could not be opened for writing.
+    OpenOutputFailed {
+        /// Target path.
+        path: PathBuf,
+        /// strerror-style message.
+        msg: String,
+    },
+    /// The depot directory could not be created.
+    CannotCreateDir {
+        /// Target path.
+        path: PathBuf,
+        /// strerror-style message.
+        msg: String,
+    },
+    /// A new depot entry file could not be opened for writing.
+    DepotFileFailed {
+        /// Target path.
+        path: PathBuf,
+        /// strerror-style message.
+        msg: String,
+    },
 }
 
 impl fmt::Display for SplitError {
@@ -101,6 +129,18 @@ impl fmt::Display for SplitError {
             Self::MissingPart(n) => write!(f, "part {n} is missing"),
             Self::Usage(m) => write!(f, "{m}"),
             Self::NotDebInfo(m) => write!(f, "{m}"),
+            Self::CreateFailed { path, msg } => {
+                write!(f, "unable to create '{}': {}", path.display(), msg)
+            }
+            Self::OpenOutputFailed { path, msg } => {
+                write!(f, "unable to open output file '{}': {}", path.display(), msg)
+            }
+            Self::CannotCreateDir { path, msg } => {
+                write!(f, "cannot create directory {}: {}", path.display(), msg)
+            }
+            Self::DepotFileFailed { path, msg } => {
+                write!(f, "unable to open new depot file '{}': {}", path.display(), msg)
+            }
         }
     }
 }
@@ -356,6 +396,22 @@ fn source_info(archive: &DebArchive, path: &Path) -> Result<SrcInfo, SplitError>
     })
 }
 
+/// Progress events emitted while splitting, mirroring the reference
+/// tool's incremental stdout writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SplitEvent {
+    /// "Splitting package X into N part(s): " — fired after the source
+    /// archive has been parsed and the part count is known.
+    Header {
+        /// Source package name.
+        package: String,
+        /// Total part count.
+        total: u32,
+    },
+    /// One part file was written — prints "N ".
+    Part(u32),
+}
+
 /// `-s/--split`: split `input` into parts of roughly `partsize_kib` KiB.
 ///
 /// `prefix` defaults to the input path with a trailing `.deb` removed;
@@ -366,6 +422,17 @@ pub fn split_file(
     partsize_kib: u64,
     prefix: Option<&Path>,
     msdos: bool,
+) -> Result<(SrcInfo, Vec<PathBuf>), SplitError> {
+    split_file_events(input, partsize_kib, prefix, msdos, None)
+}
+
+/// `split_file` with a progress callback for live stdout output.
+pub fn split_file_events(
+    input: &Path,
+    partsize_kib: u64,
+    prefix: Option<&Path>,
+    msdos: bool,
+    mut events: Option<&mut dyn FnMut(SplitEvent)>,
 ) -> Result<(SrcInfo, Vec<PathBuf>), SplitError> {
     let bytes = fs::read(input).map_err(|e| {
         SplitError::Usage(format!(
@@ -415,6 +482,13 @@ pub fn split_file(
         .unwrap_or_else(|| "part".to_string());
     let dir = prefix_path.parent().map(Path::to_path_buf);
 
+    if let Some(cb) = events.as_mut() {
+        cb(SplitEvent::Header {
+            package: src.package.clone(),
+            total,
+        });
+    }
+
     let mut written = Vec::new();
     for n in 1..=total {
         let start = (n as u64 - 1) * every;
@@ -438,8 +512,14 @@ pub fn split_file(
             Some(d) if !d.as_os_str().is_empty() => d.join(&name),
             _ => PathBuf::from(&name),
         };
-        fs::write(&out, &ar)?;
+        fs::write(&out, &ar).map_err(|e| SplitError::CreateFailed {
+            path: out.clone(),
+            msg: io_err_str(&e),
+        })?;
         written.push(out);
+        if let Some(cb) = events.as_mut() {
+            cb(SplitEvent::Part(n));
+        }
     }
     Ok((src, written))
 }
@@ -521,11 +601,34 @@ fn not_part_errno_detail(had_prior_success: bool) -> &'static str {
     }
 }
 
+/// Progress events emitted while joining, mirroring the reference
+/// tool's incremental stdout writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JoinEvent {
+    /// "Putting package X together from N part(s): " — fired after all
+    /// parts validated, before the output file is written.
+    Header {
+        /// Package name.
+        package: String,
+        /// Total part count.
+        total: u32,
+    },
+}
+
 /// `-j/--join`: reassemble parts into `output` (or the default name).
 /// Returns `(package, written path, part count)`.
 pub fn join_parts(
     paths: &[PathBuf],
     output: Option<&Path>,
+) -> Result<(String, PathBuf, u32), SplitError> {
+    join_parts_events(paths, output, None)
+}
+
+/// `join_parts` with a progress callback for live stdout output.
+pub fn join_parts_events(
+    paths: &[PathBuf],
+    output: Option<&Path>,
+    mut events: Option<&mut dyn FnMut(JoinEvent)>,
 ) -> Result<(String, PathBuf, u32), SplitError> {
     if paths.is_empty() {
         return Err(SplitError::Usage("no part files given".to_string()));
@@ -574,7 +677,16 @@ pub fn join_parts(
             PathBuf::from(format!("{}_{}_{}.deb", i.package, i.version, i.arch))
         }
     };
-    fs::write(&out, &out_bytes)?;
+    if let Some(cb) = events.as_mut() {
+        cb(JoinEvent::Header {
+            package: sorted[0].info.package.clone(),
+            total,
+        });
+    }
+    fs::write(&out, &out_bytes).map_err(|e| SplitError::OpenOutputFailed {
+        path: out.clone(),
+        msg: io_err_str(&e),
+    })?;
     Ok((sorted[0].info.package.clone(), out, total))
 }
 
@@ -608,6 +720,20 @@ fn depot_name(info: &PartInfo) -> String {
         "{}.{:x}.{}.{}",
         info.md5, info.every, info.number, info.total
     )
+}
+
+/// Pseudo-random tag for the `t.<hex>` depot temp file (the reference
+/// uses a random suffix; any hex value is observationally equivalent).
+fn depot_tmp_tag(path: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut h);
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0)
+        .hash(&mut h);
+    h.finish() & 0xffffff
 }
 
 fn is_depot_name(name: &str) -> bool {
@@ -653,6 +779,17 @@ pub fn auto_accumulate(
     output: &Path,
     _npquiet: bool,
 ) -> Result<AutoOutcome, SplitError> {
+    auto_accumulate_events(part_path, depotdir, output, _npquiet, None)
+}
+
+/// `auto_accumulate` with a progress callback for the join phase.
+pub fn auto_accumulate_events(
+    part_path: &Path,
+    depotdir: &Path,
+    output: &Path,
+    _npquiet: bool,
+    mut events: Option<&mut dyn FnMut(JoinEvent)>,
+) -> Result<AutoOutcome, SplitError> {
     let part = match read_part(part_path) {
         Ok(p) => p,
         Err(SplitError::NotPart(_)) | Err(SplitError::BadPart(_)) => {
@@ -660,9 +797,22 @@ pub fn auto_accumulate(
         }
         Err(e) => return Err(e),
     };
-    fs::create_dir_all(depotdir)?;
+    fs::create_dir_all(depotdir).map_err(|e| SplitError::CannotCreateDir {
+        path: depotdir.to_path_buf(),
+        msg: io_err_str(&e),
+    })?;
     let dest = depotdir.join(depot_name(&part.info));
-    fs::copy(part_path, &dest)?;
+    // The reference writes a temporary `t.<hex>` file then renames it;
+    // surface the same diagnostic shape when the depot file can't open.
+    let tmp = depotdir.join(format!("t.{:06x}", depot_tmp_tag(part_path)));
+    fs::copy(part_path, &tmp).map_err(|e| SplitError::DepotFileFailed {
+        path: tmp.clone(),
+        msg: io_err_str(&e),
+    })?;
+    fs::rename(&tmp, &dest).map_err(|e| SplitError::DepotFileFailed {
+        path: dest.clone(),
+        msg: io_err_str(&e),
+    })?;
 
     // gather every depot entry sharing this file identity
     let mut group: Vec<PartFile> = scan_depot(depotdir)
@@ -680,7 +830,16 @@ pub fn auto_accumulate(
         for p in &group {
             bytes.extend_from_slice(&p.data);
         }
-        fs::write(output, &bytes)?;
+        if let Some(cb) = events.as_mut() {
+            cb(JoinEvent::Header {
+                package: part.info.package.clone(),
+                total,
+            });
+        }
+        fs::write(output, &bytes).map_err(|e| SplitError::OpenOutputFailed {
+            path: output.to_path_buf(),
+            msg: io_err_str(&e),
+        })?;
         for p in &group {
             let _ = fs::remove_file(&p.info.path);
         }
@@ -767,13 +926,15 @@ pub fn discard(depotdir: &Path, names: &[String]) -> Vec<PathBuf> {
 
 /// strerror-style message without the "(os error N)" suffix.
 fn io_err_str(e: &io::Error) -> String {
-    match e.raw_os_error() {
-        Some(2) => "No such file or directory".to_string(),
-        Some(13) => "Permission denied".to_string(),
-        Some(21) => "Is a directory".to_string(),
-        Some(20) => "Not a directory".to_string(),
-        _ => e.to_string(),
+    let s = e.to_string();
+    if e.raw_os_error().is_some() {
+        if let Some(i) = s.rfind(" (os error ") {
+            if s.ends_with(')') {
+                return s[..i].to_string();
+            }
+        }
     }
+    s
 }
 
 /// Effective depot directory for `--admindir`/`--depotdir`/`--root`.

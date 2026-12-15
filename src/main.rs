@@ -2,9 +2,10 @@
 //! dpkg-split — split/join `.deb` archives into transport-sized parts.
 
 use sigmaos_dpkg_split::{
-    auto_accumulate, depot_dir, discard, info_text, join_parts, list_depot, read_part, split_file,
-    AutoOutcome, SplitError,
+    auto_accumulate_events, depot_dir, discard, info_text, join_parts_events, list_depot,
+    read_part, split_file_events, AutoOutcome, JoinEvent, SplitError, SplitEvent,
 };
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -37,7 +38,7 @@ Exit status:
   2 = trouble
 ";
 
-const VERSION: &str = "sigmaos-dpkg-split 0.1.0\n";
+const VERSION: &str = "Debian 'dpkg-split' package split/join tool; version 1.22.6 (amd64).\nThis is free software; see the GNU General Public License version 2 or\nlater for copying conditions. There is NO warranty.\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Command {
@@ -84,6 +85,7 @@ fn usage_error(msg: &str) -> ! {
 }
 
 fn runtime_error(e: &SplitError) -> ! {
+    let _ = std::io::stdout().flush();
     eprintln!("{}", e.report());
     std::process::exit(2);
 }
@@ -114,6 +116,11 @@ fn parse_args() -> Cli {
         let a = &args[i];
         if options_done {
             cli.operands.push(a.clone());
+            i += 1;
+            continue;
+        }
+        if a == "--" {
+            options_done = true;
             i += 1;
             continue;
         }
@@ -187,18 +194,40 @@ fn parse_args() -> Cli {
 }
 
 fn parse_size(s: &str) -> Result<u64, String> {
-    // partsize is a plain integer count of KiB
-    let t = s.trim();
-    let digits = t.strip_prefix(['-', '+']).unwrap_or(t);
-    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-        // partsize*1024 must fit the archive length arithmetic
-        const MAX: i128 = (u64::MAX / 1024) as i128;
-        return match t.parse::<i128>() {
-            Ok(v) if v > 0 && v <= MAX => Ok(v as u64),
-            _ => Err("part size is far too large or is not positive".to_string()),
-        };
+    // strtol base-10 semantics: leading isspace skipped, optional sign,
+    // digits, then end-of-string (no trailing whitespace allowed).
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
+        i += 1;
     }
-    Err(format!("invalid integer for --partsize: '{s}'"))
+    let mut neg = false;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        neg = b[i] == b'-';
+        i += 1;
+    }
+    let start = i;
+    let mut v: i128 = 0;
+    while i < b.len() && b[i].is_ascii_digit() {
+        v = (v * 10 + (b[i] - b'0') as i128).min(i64::MAX as i128 + 1);
+        i += 1;
+    }
+    if i == start || i != b.len() {
+        return Err(format!("invalid integer for --partsize: '{s}'"));
+    }
+    let overflow = v > i64::MAX as i128;
+    if neg {
+        v = -v;
+    }
+    // partsize*1024 must fit in a signed 32-bit count upstream; the
+    // reference rejects <=0, >2097151 and overflows with one message.
+    if overflow || v <= 0 || v > 2097151 {
+        return Err("part size is far too large or is not positive".to_string());
+    }
+    if v < 2 {
+        return Err("part size must be at least 2 KiB (to allow for header)".to_string());
+    }
+    Ok(v as u64)
 }
 
 /// "2 and 3" / "2, 3, 4 and 5" / "3"
@@ -229,23 +258,25 @@ fn run(cli: &Cli) -> u8 {
             }
             let input = PathBuf::from(&cli.operands[0]);
             let prefix = cli.operands.get(1).map(PathBuf::from);
-            match split_file(&input, cli.partsize, prefix.as_deref(), cli.msdos) {
-                Ok((src, parts)) => {
-                    let nums: Vec<u32> = (1..=parts.len() as u32).collect();
-                    let n = parts.len() as u32;
-                    println!(
-                        "Splitting package {} into {}: {} done",
-                        src.package,
-                        if n == 1 {
-                            "1 part".to_string()
-                        } else {
-                            format!("{n} parts")
-                        },
-                        nums.iter()
-                            .map(|x| x.to_string())
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    );
+            let mut ev = |e: SplitEvent| match e {
+                SplitEvent::Header { package, total } => {
+                    let n = if total == 1 {
+                        "1 part".to_string()
+                    } else {
+                        format!("{total} parts")
+                    };
+                    print!("Splitting package {package} into {n}: ");
+                    let _ = std::io::stdout().flush();
+                }
+                SplitEvent::Part(n) => {
+                    print!("{n} ");
+                    let _ = std::io::stdout().flush();
+                }
+            };
+            match split_file_events(&input, cli.partsize, prefix.as_deref(), cli.msdos, Some(&mut ev))
+            {
+                Ok((_src, _parts)) => {
+                    println!("done");
                     0
                 }
                 Err(e) => runtime_error(&e),
@@ -256,22 +287,28 @@ fn run(cli: &Cli) -> u8 {
                 usage_error("--join requires one or more part file arguments");
             }
             let paths: Vec<PathBuf> = cli.operands.iter().map(PathBuf::from).collect();
-            match join_parts(&paths, cli.output.as_deref()) {
+            let mut ev = |e: JoinEvent| {
+                if let JoinEvent::Header { package, total } = e {
+                    let n = if total == 1 {
+                        "1 part".to_string()
+                    } else {
+                        format!("{total} parts")
+                    };
+                    print!("Putting package {package} together from {n}: ");
+                    let _ = std::io::stdout().flush();
+                }
+            };
+            match join_parts_events(&paths, cli.output.as_deref(), Some(&mut ev)) {
                 Ok((pkg, _out, total)) => {
                     let nums: Vec<u32> = (1..=total).collect();
                     println!(
-                        "Putting package {} together from {}: {} done",
-                        pkg,
-                        if total == 1 {
-                            "1 part".to_string()
-                        } else {
-                            format!("{total} parts")
-                        },
+                        "{} done",
                         nums.iter()
                             .map(|x| x.to_string())
                             .collect::<Vec<_>>()
                             .join(" ")
                     );
+                    let _ = pkg;
                     0
                 }
                 Err(e) => runtime_error(&e),
