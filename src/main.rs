@@ -273,8 +273,13 @@ fn run(cli: &Cli) -> u8 {
                     let _ = std::io::stdout().flush();
                 }
             };
-            match split_file_events(&input, cli.partsize, prefix.as_deref(), cli.msdos, Some(&mut ev))
-            {
+            match split_file_events(
+                &input,
+                cli.partsize,
+                prefix.as_deref(),
+                cli.msdos,
+                Some(&mut ev),
+            ) {
                 Ok((_src, _parts)) => {
                     println!("done");
                     0

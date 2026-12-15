@@ -133,13 +133,23 @@ impl fmt::Display for SplitError {
                 write!(f, "unable to create '{}': {}", path.display(), msg)
             }
             Self::OpenOutputFailed { path, msg } => {
-                write!(f, "unable to open output file '{}': {}", path.display(), msg)
+                write!(
+                    f,
+                    "unable to open output file '{}': {}",
+                    path.display(),
+                    msg
+                )
             }
             Self::CannotCreateDir { path, msg } => {
                 write!(f, "cannot create directory {}: {}", path.display(), msg)
             }
             Self::DepotFileFailed { path, msg } => {
-                write!(f, "unable to open new depot file '{}': {}", path.display(), msg)
+                write!(
+                    f,
+                    "unable to open new depot file '{}': {}",
+                    path.display(),
+                    msg
+                )
             }
         }
     }
