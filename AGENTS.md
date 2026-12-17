@@ -39,3 +39,7 @@ cargo fmt --check
   match the reference tool for the supported option surface; extend
   `tests/` fixtures when adding flags.
 - Depends on `sigmaos_dpkg` (`../SigmaOS-dpkg`) for `.deb` ar parsing.
+
+## Repository Skill
+
+- Read `.agents/skills/sigmaos-dpkg-split-maintenance/SKILL.md` before changing code, tests, manifests, or documentation.
