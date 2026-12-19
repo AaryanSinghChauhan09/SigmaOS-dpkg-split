@@ -1,6 +1,6 @@
 ---
 name: sigmaos-dpkg-split-maintenance
-description: Maintain SigmaOS-dpkg-split (system): dpkg-split(1)-compatible .deb archive splitter/joiner (-s/-j/-I/-a/-l/-d)
+description: "Maintain SigmaOS-dpkg-split (system): dpkg-split(1)-compatible .deb archive splitter/joiner (-s/-j/-I/-a/-l/-d)"
 ---
 
 # SigmaOS-dpkg-split Maintenance & Parity Skill
