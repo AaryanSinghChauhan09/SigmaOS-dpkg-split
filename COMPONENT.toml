@@ -12,5 +12,5 @@ depends_on = ["SigmaOS-dpkg"]
 
 [maturity]
 status = "Implemented"
-test_evidence = "cargo test; differential vs dpkg-split 1.22.6"
+test_evidence = "cargo test; differential vs dpkg-split 1.22.6; tests/build-deb.sh PASS"
 next_milestone = "--root path edge cases, depot compaction corner cases"
