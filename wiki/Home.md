@@ -23,3 +23,7 @@ signed publish via `SigmaOS-pkgs-deb`, HTTPS hosting via
 piuparts/autopkgtest verification — are tracked in `STATUS.md`
 "Debian-track readiness". Fleet release checklist: SigmaOS-meta
 `STATUS.md` "Debian-edition readiness".
+
+## Verification
+
+Differential-verified vs real `dpkg-split` 1.22.6 (C rewrite) across ~180 scenarios: option conflicts/`--`/bundles, strtol `-S` validation, streaming progress output, `-j`/`-a`/`-d`/`-I` semantics, C…
