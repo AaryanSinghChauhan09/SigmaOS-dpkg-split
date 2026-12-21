@@ -11,13 +11,13 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 - **Implementation:** Rust crate — 2 source file(s), ~1778 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** `tests/` present · **CI workflows:** 1
-- **Last commit:** docs(wiki): replace templated Home.md description with real component description (2026-12-20)
+- **Last commit:** docs(contributing): replace stub with fleet-standard guide (2026-12-21)
 - **Working tree:** 2 uncommitted change(s)
 
 ## Connection status
 
 - **Origin:** https://github.com/AaryanSinghChauhan09/SigmaOS-dpkg-split.git
-- **Unpushed commits:** 4
+- **Unpushed commits:** 0
 - **Registry:** declared in COMPONENTS.toml
 - **Interconnect:** `tools-sigmaos.sh` present
 - **Provides:** dpkg-split, sigmaos-dpkg-split
