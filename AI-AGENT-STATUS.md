@@ -8,11 +8,11 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-dpkg-split
 - **Description:** dpkg-split(1)-compatible .deb archive splitter/joiner (-s/-j/-I/-a/-l/-d)
-- **Implementation:** Rust crate — 2 source file(s), ~1778 LOC
+- **Implementation:** Rust — 3 source file(s), ~2097 LOC + 3 shell script(s), ~139 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** `tests/` present · **CI workflows:** 1
-- **Last commit:** docs(contributing): replace stub with fleet-standard guide (2026-12-21)
-- **Working tree:** 2 uncommitted change(s)
+- **Last commit:** docs(skill): fill maintenance status fields with verified parity state (2026-12-21)
+- **Working tree:** clean
 
 ## Connection status
 
