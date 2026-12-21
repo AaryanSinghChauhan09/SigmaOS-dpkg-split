@@ -480,7 +480,11 @@ pub fn split_file_events(
     })?;
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut f, &mut bytes).map_err(|e| {
-        SplitError::Usage(format!("error reading '{}': {}", input.display(), io_err_str(&e)))
+        SplitError::Usage(format!(
+            "error reading '{}': {}",
+            input.display(),
+            io_err_str(&e)
+        ))
     })?;
     let archive = DebArchive::parse(&bytes).map_err(|e| match e {
         DebError::NotArArchive => SplitError::NotDebInfo(format!(
