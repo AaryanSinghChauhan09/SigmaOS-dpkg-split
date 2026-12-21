@@ -19,18 +19,27 @@ Use this skill whenever modifying `SigmaOS-dpkg-split` code, tests, manifests, o
 | **Category** | Package Management |
 | **Language** | rust |
 | **License** | GPL-3.0-or-later |
-| **Tier** | Not recorded |
+| **Tier** | Tier 2 |
 | **Provides** | "dpkg-split", "sigmaos-dpkg-split" |
 | **Depends on** | "SigmaOS-dpkg" |
 
 ## 2. Current Status
 
-- **Working State:** Not recorded
-- **Maturity:** Not recorded
-- **Test Evidence:** Not recorded
-- **Next Milestone:** Not recorded
-- **CI Workflows:** Not recorded
-- **Git State:** Not recorded
+- **Working State:** Implemented — faithful port of `dpkg-split` 1.22.6
+  (C rewrite): `-s`/`-j`/`-I`/`-a`/`-l`/`-d`, depot accumulation,
+  `--partsize`/`--msdos`/`--depotdir`/`--admindir`/`--root`/`--npquiet`.
+- **Maturity:** Production-ready for the supported option surface;
+  differential-verified vs the real binary.
+- **Test Evidence:** 17 Rust tests + ~180 differential scenarios
+  (stdout/stderr/rc + generated part bytes) byte-identical vs
+  `dpkg-split` 1.22.6, including byte-faithful argv (non-UTF-8 names)
+  and the in-place `clean_msdos_filename` stale-byte quirk. Known
+  unmatchable edge: `--msdos` on a basename ending in a rejected byte
+  reads past the C string (heap UB — dominant behavior matched).
+- **Next Milestone:** Track upstream dpkg changes to `src/split/`;
+  extend differential coverage if new options land.
+- **CI Workflows:** `.github/workflows/ci.yml`.
+- **Git State:** `main` clean and pushed (latest `d5950aa`).
 
 ## 3. Rules & Guidelines
 
