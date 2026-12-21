@@ -38,6 +38,13 @@ cargo fmt --check
 - Differential contract: stdout/stderr/rc and generated part bytes must
   match the reference tool for the supported option surface; extend
   `tests/` fixtures when adding flags.
+- Differential-verified vs real `dpkg-split` 1.22.6 (C rewrite) across
+  ~180 scenarios: option conflicts/`--`/bundles, strtol `-S` validation,
+  streaming progress output, `-j`/`-a`/`-d`/`-I` semantics, C
+  `dirname`/`basename` path handling, byte-faithful argv (non-UTF-8
+  names), and the in-place `clean_msdos_filename` stale-byte quirk
+  reproduced exactly (rejected bytes skip two source bytes, leaving the
+  original buffer byte at the dest slot).
 - Depends on `sigmaos_dpkg` (`../SigmaOS-dpkg`) for `.deb` ar parsing.
 
 ## Repository Skill
