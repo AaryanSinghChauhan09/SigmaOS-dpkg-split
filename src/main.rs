@@ -2,8 +2,8 @@
 //! dpkg-split — split/join `.deb` archives into transport-sized parts.
 
 use sigmaos_dpkg_split::{
-    auto_accumulate, depot_dir, discard, info_text, join_parts_events, list_depot, read_part,
-    split_file_events, AutoOutcome, JoinEvent, SplitError, SplitEvent,
+    auto_accumulate_events, depot_dir, discard, info_text, join_parts_events, list_depot,
+    read_part, split_file_events, AutoOutcome, JoinEvent, SplitError, SplitEvent,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -97,6 +97,33 @@ fn bad_option(arg: &str) -> ! {
     std::process::exit(2);
 }
 
+/// `(short, long)` canonical names for the conflict diagnostic.
+fn action_names(cmd: Command) -> (&'static str, &'static str) {
+    match cmd {
+        Command::Split => ("s", "split"),
+        Command::Join => ("j", "join"),
+        Command::Info => ("I", "info"),
+        Command::Auto => ("a", "auto"),
+        Command::Listq => ("l", "listq"),
+        Command::Discard => ("d", "discard"),
+    }
+}
+
+fn set_command(cli: &mut Cli, cmd: Command) {
+    if let Some(prev) = cli.command {
+        let (ns, nl) = action_names(cmd);
+        let (os, ol) = action_names(prev);
+        usage_error(&format!(
+            "conflicting actions -{ns} (--{nl}) and -{os} (--{ol})"
+        ));
+    }
+    cli.command = Some(cmd);
+}
+
+fn does_not_take_value(name: &str) -> ! {
+    usage_error(&format!("--{name} option does not take a value"));
+}
+
 fn parse_args() -> Cli {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut cli = Cli {
@@ -112,10 +139,21 @@ fn parse_args() -> Cli {
     };
     let mut i = 0;
     let mut options_done = false;
+    // Take the option value: attached text, else the next argv element
+    // (consumed even when it looks like an option).
+    let take_value = |i: &mut usize, opt: &str, attached: Option<String>| -> String {
+        if let Some(v) = attached {
+            return v;
+        }
+        *i += 1;
+        args.get(*i)
+            .cloned()
+            .unwrap_or_else(|| usage_error(&format!("{opt} option takes a value")))
+    };
     while i < args.len() {
-        let a = &args[i];
+        let a = args[i].clone();
         if options_done {
-            cli.operands.push(a.clone());
+            cli.operands.push(a);
             i += 1;
             continue;
         }
@@ -126,67 +164,108 @@ fn parse_args() -> Cli {
         }
         if !a.starts_with('-') || a == "-" {
             options_done = true;
-            cli.operands.push(a.clone());
+            cli.operands.push(a);
             i += 1;
             continue;
         }
-        let (opt, attached) = match a.split_once('=') {
-            Some((o, v)) if o.starts_with("--") => (o.to_string(), Some(v.to_string())),
-            _ => (a.clone(), None),
-        };
-        let take_value = |i: &mut usize, inline: Option<String>| -> String {
-            if let Some(v) = inline {
-                return v;
+        if let Some(long) = a.strip_prefix("--") {
+            let (name, attached) = match long.split_once('=') {
+                Some((n, v)) => (n.to_string(), Some(v.to_string())),
+                None => (long.to_string(), None),
+            };
+            macro_rules! flag {
+                ($name:literal, $f:expr) => {{
+                    if attached.is_some() {
+                        does_not_take_value($name);
+                    }
+                    $f(&mut cli);
+                }};
             }
-            *i += 1;
-            args.get(*i)
-                .cloned()
-                .unwrap_or_else(|| usage_error(&format!("{} option takes a value", opt)))
-        };
-        match opt.as_str() {
-            "-h" | "--help" | "-?" => {
-                print!("{USAGE}");
-                std::process::exit(0);
+            match name.as_str() {
+                "help" => {
+                    if attached.is_some() {
+                        does_not_take_value("help");
+                    }
+                    print!("{USAGE}");
+                    std::process::exit(0);
+                }
+                "version" => {
+                    if attached.is_some() {
+                        does_not_take_value("version");
+                    }
+                    print!("{VERSION}");
+                    std::process::exit(0);
+                }
+                "split" => flag!("split", |c: &mut Cli| set_command(c, Command::Split)),
+                "join" => flag!("join", |c: &mut Cli| set_command(c, Command::Join)),
+                "info" => flag!("info", |c: &mut Cli| set_command(c, Command::Info)),
+                "auto" => flag!("auto", |c: &mut Cli| set_command(c, Command::Auto)),
+                "listq" => flag!("listq", |c: &mut Cli| set_command(c, Command::Listq)),
+                "discard" => flag!("discard", |c: &mut Cli| set_command(c, Command::Discard)),
+                "npquiet" => flag!("npquiet", |c: &mut Cli| c.npquiet = true),
+                "msdos" => flag!("msdos", |c: &mut Cli| c.msdos = true),
+                "depotdir" => {
+                    let v = take_value(&mut i, "--depotdir", attached);
+                    cli.depotdir = Some(PathBuf::from(v));
+                }
+                "admindir" => {
+                    let v = take_value(&mut i, "--admindir", attached);
+                    cli.admindir = PathBuf::from(v);
+                }
+                "root" => {
+                    let v = take_value(&mut i, "--root", attached);
+                    cli.root = Some(PathBuf::from(v));
+                }
+                "partsize" => {
+                    let v = take_value(&mut i, "--partsize", attached);
+                    cli.partsize = parse_size(&v).unwrap_or_else(|m| usage_error(&m));
+                }
+                "output" => {
+                    let v = take_value(&mut i, "--output", attached);
+                    cli.output = Some(PathBuf::from(v));
+                }
+                _ => bad_option(&a),
             }
-            "--version" => {
-                print!("{VERSION}");
-                std::process::exit(0);
+            i += 1;
+            continue;
+        }
+        // short-option bundle: each character is an option; -S/-o take
+        // the rest of this argv element (a leading '=' is stripped) or
+        // the next element.
+        let chars: Vec<char> = a[1..].chars().collect();
+        let mut j = 0;
+        while j < chars.len() {
+            let c = chars[j];
+            match c {
+                's' => set_command(&mut cli, Command::Split),
+                'j' => set_command(&mut cli, Command::Join),
+                'I' => set_command(&mut cli, Command::Info),
+                'a' => set_command(&mut cli, Command::Auto),
+                'l' => set_command(&mut cli, Command::Listq),
+                'd' => set_command(&mut cli, Command::Discard),
+                'Q' => cli.npquiet = true,
+                '?' => {
+                    print!("{USAGE}");
+                    std::process::exit(0);
+                }
+                'S' | 'o' => {
+                    let rest: String = chars[j + 1..].iter().collect();
+                    let v = if !rest.is_empty() {
+                        rest.strip_prefix('=').unwrap_or(&rest).to_string()
+                    } else {
+                        take_value(&mut i, &format!("-{c}"), None)
+                    };
+                    if c == 'S' {
+                        cli.partsize = parse_size(&v).unwrap_or_else(|m| usage_error(&m));
+                    } else {
+                        cli.output = Some(PathBuf::from(v));
+                    }
+                    j = chars.len();
+                    continue;
+                }
+                _ => bad_option(&format!("-{c}")),
             }
-            "-s" | "--split" => cli.command = Some(Command::Split),
-            "-j" | "--join" => cli.command = Some(Command::Join),
-            "-I" | "--info" => cli.command = Some(Command::Info),
-            "-a" | "--auto" => cli.command = Some(Command::Auto),
-            "-l" | "--listq" => cli.command = Some(Command::Listq),
-            "-d" | "--discard" => cli.command = Some(Command::Discard),
-            "-Q" | "--npquiet" => cli.npquiet = true,
-            "--msdos" => cli.msdos = true,
-            "--depotdir" => {
-                let v = take_value(&mut i, attached);
-                cli.depotdir = Some(PathBuf::from(v));
-            }
-            "--admindir" => {
-                let v = take_value(&mut i, attached);
-                cli.admindir = PathBuf::from(v);
-            }
-            "--root" => {
-                let v = take_value(&mut i, attached);
-                cli.root = Some(PathBuf::from(v));
-            }
-            "-S" | "--partsize" => {
-                let v = take_value(&mut i, attached);
-                cli.partsize = parse_size(&v).unwrap_or_else(|m| usage_error(&m));
-            }
-            s if s.starts_with("-S") && s.len() > 2 => {
-                cli.partsize = parse_size(&s[2..]).unwrap_or_else(|m| usage_error(&m));
-            }
-            "-o" | "--output" => {
-                let v = take_value(&mut i, attached);
-                cli.output = Some(PathBuf::from(v));
-            }
-            s if s.starts_with("-o") && s.len() > 2 => {
-                cli.output = Some(PathBuf::from(&s[2..]));
-            }
-            _ => bad_option(a),
+            j += 1;
         }
         i += 1;
     }
@@ -315,7 +394,15 @@ fn run(cli: &Cli) -> u8 {
                     let _ = pkg;
                     0
                 }
-                Err(e) => runtime_error(&e),
+                Err(e) => {
+                    // The reference prints both parts' `-I` blocks to
+                    // stdout before the error line on stderr.
+                    if let SplitError::NotSameFile { info, .. } = &e {
+                        print!("{info}");
+                        let _ = std::io::stdout().flush();
+                    }
+                    runtime_error(&e);
+                }
             }
         }
         Command::Info => {
@@ -345,7 +432,17 @@ fn run(cli: &Cli) -> u8 {
             }
             let part = PathBuf::from(&cli.operands[0]);
             let out = cli.output.clone().unwrap();
-            match auto_accumulate(&part, &depot, &out, cli.npquiet) {
+            let mut ev = |e: JoinEvent| {
+                let JoinEvent::Header { package, total } = e;
+                let n = if total == 1 {
+                    "1 part".to_string()
+                } else {
+                    format!("{total} parts")
+                };
+                print!("Putting package {package} together from {n}: ");
+                let _ = std::io::stdout().flush();
+            };
+            match auto_accumulate_events(&part, &depot, &out, cli.npquiet, Some(&mut ev)) {
                 Ok(AutoOutcome::NotPart) => {
                     if !cli.npquiet {
                         println!(
@@ -368,16 +465,10 @@ fn run(cli: &Cli) -> u8 {
                     );
                     0
                 }
-                Ok(AutoOutcome::Joined { package, total, .. }) => {
+                Ok(AutoOutcome::Joined { total, .. }) => {
                     let nums: Vec<u32> = (1..=total).collect();
                     println!(
-                        "Putting package {} together from {}: {} done",
-                        package,
-                        if total == 1 {
-                            "1 part".to_string()
-                        } else {
-                            format!("{total} parts")
-                        },
+                        "{} done",
                         nums.iter()
                             .map(|x| x.to_string())
                             .collect::<Vec<_>>()

@@ -12,9 +12,11 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use md5::{Digest, Md5};
@@ -69,6 +71,13 @@ pub enum SplitError {
     /// Input is not a readable `.deb`; report mirrors the reference
     /// tool's `dpkg-deb --info` pipe diagnostics.
     NotDebInfo(String),
+    /// A part file could be opened but not read (e.g. a directory).
+    ReadError {
+        /// Path being read.
+        path: PathBuf,
+        /// strerror-style message.
+        msg: String,
+    },
     /// A part file could not be created during `-s`.
     CreateFailed {
         /// Target path.
@@ -129,6 +138,9 @@ impl fmt::Display for SplitError {
             Self::MissingPart(n) => write!(f, "part {n} is missing"),
             Self::Usage(m) => write!(f, "{m}"),
             Self::NotDebInfo(m) => write!(f, "{m}"),
+            Self::ReadError { path, msg } => {
+                write!(f, "error reading {}: {}", path.display(), msg)
+            }
             Self::CreateFailed { path, msg } => {
                 write!(f, "unable to create '{}': {}", path.display(), msg)
             }
@@ -159,9 +171,6 @@ impl SplitError {
     /// Full stderr report for this error (prefixes + diagnostics included).
     pub fn report(&self) -> String {
         match self {
-            Self::NotSameFile { info, .. } => {
-                format!("{info}dpkg-split: error: {self}")
-            }
             Self::NotDebInfo(m) => format!(
                 "dpkg-deb: error: {m}\ndpkg-split: error: no package information in '<dpkg-deb --info pipe>'"
             ),
@@ -256,8 +265,15 @@ fn parse_u64(s: &str, what: &str) -> Result<u64, SplitError> {
 
 /// Read and validate a part file (`debian-split` + `data.N` members).
 pub fn read_part(path: &Path) -> Result<PartFile, SplitError> {
-    let bytes =
-        fs::read(path).map_err(|e| SplitError::ReadArchive(path.to_path_buf(), io_err_str(&e)))?;
+    // Open failures report "failed to read archive"; read failures
+    // (e.g. EISDIR on a directory) report "error reading".
+    let mut f = fs::File::open(path)
+        .map_err(|e| SplitError::ReadArchive(path.to_path_buf(), io_err_str(&e)))?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut f, &mut bytes).map_err(|e| SplitError::ReadError {
+        path: path.to_path_buf(),
+        msg: io_err_str(&e),
+    })?;
     let file_size = bytes.len() as u64;
     let archive = DebArchive::parse(&bytes).map_err(|_| SplitError::NotPart(path.to_path_buf()))?;
     let desc_member = archive
@@ -444,12 +460,27 @@ pub fn split_file_events(
     msdos: bool,
     mut events: Option<&mut dyn FnMut(SplitEvent)>,
 ) -> Result<(SrcInfo, Vec<PathBuf>), SplitError> {
-    let bytes = fs::read(input).map_err(|e| {
+    // The reference stats the source first: anything that is not a
+    // plain file (directories, symlinks to directories, devices) is
+    // rejected before the archive is opened.
+    if let Ok(md) = fs::metadata(input) {
+        if !md.is_file() {
+            return Err(SplitError::Usage(format!(
+                "source file '{}' not a plain file",
+                input.display()
+            )));
+        }
+    }
+    let mut f = fs::File::open(input).map_err(|e| {
         SplitError::Usage(format!(
             "unable to open source file '{}': {}",
             input.display(),
             io_err_str(&e)
         ))
+    })?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut f, &mut bytes).map_err(|e| {
+        SplitError::Usage(format!("error reading '{}': {}", input.display(), io_err_str(&e)))
     })?;
     let archive = DebArchive::parse(&bytes).map_err(|e| match e {
         DebError::NotArArchive => SplitError::NotDebInfo(format!(
@@ -483,14 +514,14 @@ pub fn split_file_events(
     };
     let md5 = md5_hex(&bytes);
 
-    let prefix_path = prefix
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| strip_deb_suffix(input));
-    let base = prefix_path
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "part".to_string());
-    let dir = prefix_path.parent().map(Path::to_path_buf);
+    // The reference concatenates the prefix verbatim with the part
+    // suffix (normal mode) or splits it C-`dirname`/`basename`-style
+    // for the 8.3-safe `--msdos` names.
+    let prefix_os = match prefix {
+        Some(p) => p.as_os_str().to_os_string(),
+        None => strip_deb_suffix(input).into_os_string(),
+    };
+    let prefix_bytes = prefix_os.as_bytes();
 
     if let Some(cb) = events.as_mut() {
         cb(SplitEvent::Header {
@@ -517,11 +548,7 @@ pub fn split_file_events(
         let mut ar = b"!<arch>\n".to_vec();
         ar_member(&mut ar, "debian-split", desc.as_bytes());
         ar_member(&mut ar, &format!("data.{n}"), slice);
-        let name = part_filename(&base, n, total, msdos);
-        let out = match &dir {
-            Some(d) if !d.as_os_str().is_empty() => d.join(&name),
-            _ => PathBuf::from(&name),
-        };
+        let out = part_output_path(prefix_bytes, n, total, msdos);
         fs::write(&out, &ar).map_err(|e| SplitError::CreateFailed {
             path: out.clone(),
             msg: io_err_str(&e),
@@ -543,51 +570,132 @@ fn strip_deb_suffix(p: &Path) -> PathBuf {
     }
 }
 
-/// `<base>.<i>of<n>.deb`, or an 8.3-safe variant under `--msdos`.
-fn part_filename(base: &str, n: u32, total: u32, msdos: bool) -> String {
-    let suffix = format!("{n}of{total}");
-    if !msdos {
-        return format!("{base}.{suffix}.deb");
+/// POSIX `dirname(3)` on raw bytes: trailing slashes stripped (all but
+/// one for an all-slash path), then everything up to the last '/',
+/// "." when none remains, "/" when the result would be empty.
+fn c_dirname(p: &[u8]) -> Vec<u8> {
+    let mut e = p.len();
+    while e > 1 && p[e - 1] == b'/' {
+        e -= 1;
     }
-    // 8.3: stem (<=8 chars) + ".deb"; dots removed from the stem.
-    let stem: String = base.chars().filter(|c| *c != '.').collect();
-    let budget = 8usize.saturating_sub(suffix.len());
-    let stem: String = stem.chars().take(budget).collect();
-    format!("{stem}{suffix}.deb")
+    let s = &p[..e];
+    let Some(pos) = s.iter().rposition(|&c| c == b'/') else {
+        return b".".to_vec();
+    };
+    let mut d = &s[..pos];
+    while d.len() > 1 && d[d.len() - 1] == b'/' {
+        d = &d[..d.len() - 1];
+    }
+    if d.is_empty() {
+        b"/".to_vec()
+    } else {
+        d.to_vec()
+    }
 }
 
-/// Validate that every part shares one identity; returns sorted parts.
+/// Bytes after the last '/' — the basename the reference uses for
+/// `--msdos` names (verbatim: a trailing '/' yields an empty base).
+fn after_last_slash(p: &[u8]) -> &[u8] {
+    match p.iter().rposition(|&c| c == b'/') {
+        Some(i) => &p[i + 1..],
+        None => p,
+    }
+}
+
+/// Faithful port of the reference `clean_msdos_filename`: an in-place
+/// filter over the basename where `+` becomes `x`, ASCII uppercases are
+/// lowercased, ASCII lowercase/digits are kept, and every other byte
+/// takes a skip path that advances the source by *two* bytes and the
+/// destination by one — leaving the destination slot holding the
+/// original byte at that index (a stale-byte quirk of the reference).
+/// The result is the full input-length buffer; callers truncate.
+fn clean_msdos_filename(input: &[u8]) -> Vec<u8> {
+    let mut buf = input.to_vec();
+    let mut i = 0usize;
+    let mut d = 0usize;
+    while i < input.len() {
+        let c = input[i];
+        let kept = if c == b'+' {
+            Some(b'x')
+        } else if c.is_ascii_uppercase() {
+            Some(c.to_ascii_lowercase())
+        } else if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            Some(c)
+        } else {
+            None
+        };
+        match kept {
+            Some(ch) => {
+                buf[d] = ch;
+                i += 1;
+                d += 1;
+            }
+            None => {
+                i += 2;
+                d += 1;
+            }
+        }
+    }
+    buf
+}
+
+/// Full output path for part `n` of `total`.
+///
+/// Normal mode concatenates `prefix + ".<n>of<total>.deb"` verbatim.
+/// `--msdos` mode splits `prefix` into C-`dirname` + post-last-'/'
+/// basename, runs it through `clean_msdos_filename`, and emits
+/// `dir + "/" + stem + "<n>of<total>" + ".deb"` where the stem is the
+/// cleaned bytes truncated to `max(8 - len("<n>of<total>"), 0)` (a
+/// negative budget prints the whole cleaned string, matching the
+/// reference's `%.*s` with omitted precision) and the counter itself
+/// is truncated to 8 bytes (`%.8s`).
+fn part_output_path(prefix: &[u8], n: u32, total: u32, msdos: bool) -> PathBuf {
+    if !msdos {
+        let mut s = prefix.to_vec();
+        s.extend_from_slice(format!(".{n}of{total}.deb").as_bytes());
+        return PathBuf::from(OsStr::from_bytes(&s));
+    }
+    let refname = format!("{n}of{total}");
+    let refname = &refname.as_bytes()[..refname.len().min(8)];
+    let budget = 8i64 - (format!("{n}of{total}").len() as i64);
+    let cleaned = clean_msdos_filename(after_last_slash(prefix));
+    let stem_len = if budget < 0 {
+        cleaned.len()
+    } else {
+        cleaned.len().min(budget as usize)
+    };
+    let mut s = c_dirname(prefix);
+    s.push(b'/');
+    s.extend_from_slice(&cleaned[..stem_len]);
+    s.extend_from_slice(refname);
+    s.extend_from_slice(b".deb");
+    PathBuf::from(OsStr::from_bytes(&s))
+}
+
+/// Validate that every part shares one identity; returns parts sorted
+/// by part number (argv order breaks ties, like the reference).
 fn validate_same_file(parts: &[PartFile]) -> Result<Vec<PartFile>, SplitError> {
-    let first = &parts[0].info;
-    for p in parts.iter().skip(1) {
-        if !same_file(first, &p.info) {
-            // Report the two representatives: higher part number first,
-            // ties keep argv order (stable sort below).
-            let mut idx: Vec<usize> = (0..parts.len()).collect();
-            idx.sort_by_key(|&i| (std::cmp::Reverse(parts[i].info.number), i));
-            let mut seen: Vec<usize> = Vec::new();
-            'outer: for &i in &idx {
-                if same_file(first, &parts[i].info) {
-                    continue;
-                }
-                for &j in &idx {
-                    if i != j && !same_file(&parts[i].info, &parts[j].info) {
-                        seen.push(i);
-                        seen.push(j);
-                        break 'outer;
-                    }
-                }
-            }
-            if seen.len() < 2 {
-                seen = vec![0, 1];
-            }
-            let a = &parts[seen[0]].info.path;
-            let b = &parts[seen[1]].info.path;
+    let mut idx: Vec<usize> = (0..parts.len()).collect();
+    idx.sort_by_key(|&i| parts[i].info.number);
+    let first_idx = idx[0];
+    let first = &parts[first_idx].info;
+    for &i in &idx[1..] {
+        if !same_file(first, &parts[i].info) {
+            // Report the reference part and the first differing one;
+            // the pair is ordered by descending part number, ties by
+            // argv order.
+            let (a_i, b_i) = if parts[i].info.number > first.number
+                || (parts[i].info.number == first.number && i < first_idx)
+            {
+                (i, first_idx)
+            } else {
+                (first_idx, i)
+            };
+            let a = &parts[a_i].info.path;
+            let b = &parts[b_i].info.path;
             let mut info = String::new();
             info.push_str(&info_text(a));
-            info.push('\n');
             info.push_str(&info_text(b));
-            info.push('\n');
             return Err(SplitError::NotSameFile {
                 a: a.clone(),
                 b: b.clone(),
@@ -595,9 +703,7 @@ fn validate_same_file(parts: &[PartFile]) -> Result<Vec<PartFile>, SplitError> {
             });
         }
     }
-    let mut sorted = parts.to_vec();
-    sorted.sort_by_key(|p| p.info.number);
-    Ok(sorted)
+    Ok(idx.into_iter().map(|i| parts[i].clone()).collect())
 }
 
 /// errno-style suffix the reference prints after "is not an archive
@@ -915,12 +1021,12 @@ pub fn list_depot(depotdir: &Path) -> Vec<DepotGroup> {
 /// Returns deleted file paths in deletion order.
 pub fn discard(depotdir: &Path, names: &[String]) -> Vec<PathBuf> {
     let mut files: Vec<PartFile> = scan_depot(depotdir);
-    // delete higher-numbered parts first (observed .N descending order)
+    // delete in ascending part-number order (observed .N ascending)
     files.sort_by(|a, b| {
-        b.info
+        a.info
             .number
-            .cmp(&a.info.number)
-            .then_with(|| b.info.path.cmp(&a.info.path))
+            .cmp(&b.info.number)
+            .then_with(|| a.info.path.cmp(&b.info.path))
     });
     let mut deleted = Vec::new();
     for p in files {
@@ -1113,7 +1219,11 @@ mod tests {
     #[test]
     fn msdos_names_fit_8_3() {
         // Arrange & Act
-        let n = part_filename("verylongpackagename", 1, 12, true);
+        let n = part_output_path(b"verylongpackagename", 1, 12, true)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         // Assert
         let stem = n.strip_suffix(".deb").unwrap();
         assert!(stem.len() <= 8, "{n}");
