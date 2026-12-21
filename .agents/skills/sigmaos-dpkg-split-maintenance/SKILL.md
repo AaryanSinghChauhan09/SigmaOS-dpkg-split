@@ -19,7 +19,7 @@ Use this skill whenever modifying `SigmaOS-dpkg-split` code, tests, manifests, o
 | **Category** | Package Management |
 | **Language** | rust |
 | **License** | GPL-3.0-or-later |
-| **Tier** | Not recorded |
+| **Tier** | Tier 2 |
 | **Provides** | "dpkg-split", "sigmaos-dpkg-split" |
 | **Depends on** | "SigmaOS-dpkg" |
 
