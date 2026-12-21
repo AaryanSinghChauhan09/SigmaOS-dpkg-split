@@ -566,9 +566,9 @@ pub fn split_file_events(
 }
 
 fn strip_deb_suffix(p: &Path) -> PathBuf {
-    let s = p.as_os_str().to_string_lossy().into_owned();
-    if let Some(stripped) = s.strip_suffix(".deb") {
-        PathBuf::from(stripped)
+    let b = p.as_os_str().as_bytes();
+    if b.len() >= 4 && b.ends_with(b".deb") {
+        PathBuf::from(std::ffi::OsStr::from_bytes(&b[..b.len() - 4]))
     } else {
         p.to_path_buf()
     }

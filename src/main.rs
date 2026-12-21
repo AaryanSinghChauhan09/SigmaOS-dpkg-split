@@ -5,7 +5,9 @@ use sigmaos_dpkg_split::{
     auto_accumulate_events, depot_dir, discard, info_text, join_parts_events, list_depot,
     read_part, split_file_events, AutoOutcome, JoinEvent, SplitError, SplitEvent,
 };
+use std::ffi::OsString;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -52,7 +54,7 @@ enum Command {
 
 struct Cli {
     command: Option<Command>,
-    operands: Vec<String>,
+    operands: Vec<OsString>,
     depotdir: Option<PathBuf>,
     admindir: PathBuf,
     root: Option<PathBuf>,
@@ -84,16 +86,33 @@ fn usage_error(msg: &str) -> ! {
     std::process::exit(2);
 }
 
+/// Byte-faithful variant for messages embedding raw argv bytes.
+fn usage_error_bytes(msg: &[u8]) -> ! {
+    let mut se = std::io::stderr().lock();
+    let _ = se.write_all(prog().as_bytes());
+    let _ = se.write_all(b": error: ");
+    let _ = se.write_all(msg);
+    let _ = se.write_all(b"\n\n");
+    let _ = se.write_all(tryhelp().as_bytes());
+    let _ = se.write_all(b"\n");
+    std::process::exit(2);
+}
+
 fn runtime_error(e: &SplitError) -> ! {
     let _ = std::io::stdout().flush();
     eprintln!("{}", e.report());
     std::process::exit(2);
 }
 
-fn bad_option(arg: &str) -> ! {
-    eprintln!("{}: error: unknown option {}", prog(), arg);
-    eprintln!();
-    eprintln!("{}", tryhelp());
+/// Byte-faithful `unknown option` diagnostic for non-UTF-8 argv.
+fn bad_option_bytes(arg: &[u8]) -> ! {
+    let mut se = std::io::stderr().lock();
+    let _ = se.write_all(prog().as_bytes());
+    let _ = se.write_all(b": error: unknown option ");
+    let _ = se.write_all(arg);
+    let _ = se.write_all(b"\n\n");
+    let _ = se.write_all(tryhelp().as_bytes());
+    let _ = se.write_all(b"\n");
     std::process::exit(2);
 }
 
@@ -125,7 +144,7 @@ fn does_not_take_value(name: &str) -> ! {
 }
 
 fn parse_args() -> Cli {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut cli = Cli {
         command: None,
         operands: Vec::new(),
@@ -141,7 +160,7 @@ fn parse_args() -> Cli {
     let mut options_done = false;
     // Take the option value: attached text, else the next argv element
     // (consumed even when it looks like an option).
-    let take_value = |i: &mut usize, opt: &str, attached: Option<String>| -> String {
+    let take_value = |i: &mut usize, opt: &str, attached: Option<OsString>| -> OsString {
         if let Some(v) = attached {
             return v;
         }
@@ -151,27 +170,35 @@ fn parse_args() -> Cli {
             .unwrap_or_else(|| usage_error(&format!("{opt} option takes a value")))
     };
     while i < args.len() {
-        let a = args[i].clone();
+        let ab = args[i].as_os_str().as_bytes();
         if options_done {
-            cli.operands.push(a);
+            cli.operands.push(args[i].clone());
             i += 1;
             continue;
         }
-        if a == "--" {
+        if ab == b"--" {
             options_done = true;
             i += 1;
             continue;
         }
-        if !a.starts_with('-') || a == "-" {
+        if ab.first() != Some(&b'-') || ab == b"-" {
             options_done = true;
-            cli.operands.push(a);
+            cli.operands.push(args[i].clone());
             i += 1;
             continue;
         }
-        if let Some(long) = a.strip_prefix("--") {
-            let (name, attached) = match long.split_once('=') {
-                Some((n, v)) => (n.to_string(), Some(v.to_string())),
-                None => (long.to_string(), None),
+        if ab.starts_with(b"--") {
+            let long = &ab[2..];
+            let (name, attached): (&[u8], Option<OsString>) =
+                match long.iter().position(|&c| c == b'=') {
+                    Some(p) => (
+                        &long[..p],
+                        Some(OsString::from(std::ffi::OsStr::from_bytes(&long[p + 1..]))),
+                    ),
+                    None => (long, None),
+                };
+            let Ok(name) = std::str::from_utf8(name) else {
+                bad_option_bytes(ab);
             };
             macro_rules! flag {
                 ($name:literal, $f:expr) => {{
@@ -181,7 +208,7 @@ fn parse_args() -> Cli {
                     $f(&mut cli);
                 }};
             }
-            match name.as_str() {
+            match name {
                 "help" => {
                     if attached.is_some() {
                         does_not_take_value("help");
@@ -218,52 +245,55 @@ fn parse_args() -> Cli {
                 }
                 "partsize" => {
                     let v = take_value(&mut i, "--partsize", attached);
-                    cli.partsize = parse_size(&v).unwrap_or_else(|m| usage_error(&m));
+                    cli.partsize = parse_size(v.as_os_str().as_bytes())
+                        .unwrap_or_else(|m| usage_error_bytes(&m));
                 }
                 "output" => {
                     let v = take_value(&mut i, "--output", attached);
                     cli.output = Some(PathBuf::from(v));
                 }
-                _ => bad_option(&a),
+                _ => bad_option_bytes(ab),
             }
             i += 1;
             continue;
         }
-        // short-option bundle: each character is an option; -S/-o take
+        // short-option bundle: each byte is an option; -S/-o take
         // the rest of this argv element (a leading '=' is stripped) or
         // the next element.
-        let chars: Vec<char> = a[1..].chars().collect();
+        let chars = &ab[1..];
         let mut j = 0;
         while j < chars.len() {
             let c = chars[j];
             match c {
-                's' => set_command(&mut cli, Command::Split),
-                'j' => set_command(&mut cli, Command::Join),
-                'I' => set_command(&mut cli, Command::Info),
-                'a' => set_command(&mut cli, Command::Auto),
-                'l' => set_command(&mut cli, Command::Listq),
-                'd' => set_command(&mut cli, Command::Discard),
-                'Q' => cli.npquiet = true,
-                '?' => {
+                b's' => set_command(&mut cli, Command::Split),
+                b'j' => set_command(&mut cli, Command::Join),
+                b'I' => set_command(&mut cli, Command::Info),
+                b'a' => set_command(&mut cli, Command::Auto),
+                b'l' => set_command(&mut cli, Command::Listq),
+                b'd' => set_command(&mut cli, Command::Discard),
+                b'Q' => cli.npquiet = true,
+                b'?' => {
                     print!("{USAGE}");
                     std::process::exit(0);
                 }
-                'S' | 'o' => {
-                    let rest: String = chars[j + 1..].iter().collect();
+                b'S' | b'o' => {
+                    let rest = &chars[j + 1..];
                     let v = if !rest.is_empty() {
-                        rest.strip_prefix('=').unwrap_or(&rest).to_string()
+                        let r = if rest[0] == b'=' { &rest[1..] } else { rest };
+                        OsString::from(std::ffi::OsStr::from_bytes(r))
                     } else {
-                        take_value(&mut i, &format!("-{c}"), None)
+                        take_value(&mut i, &format!("-{}", c as char), None)
                     };
-                    if c == 'S' {
-                        cli.partsize = parse_size(&v).unwrap_or_else(|m| usage_error(&m));
+                    if c == b'S' {
+                        cli.partsize = parse_size(v.as_os_str().as_bytes())
+                            .unwrap_or_else(|m| usage_error_bytes(&m));
                     } else {
                         cli.output = Some(PathBuf::from(v));
                     }
                     j = chars.len();
                     continue;
                 }
-                _ => bad_option(&format!("-{c}")),
+                _ => bad_option_bytes(&[b'-', c]),
             }
             j += 1;
         }
@@ -272,27 +302,29 @@ fn parse_args() -> Cli {
     cli
 }
 
-fn parse_size(s: &str) -> Result<u64, String> {
+fn parse_size(s: &[u8]) -> Result<u64, Vec<u8>> {
     // strtol base-10 semantics: leading isspace skipped, optional sign,
     // digits, then end-of-string (no trailing whitespace allowed).
-    let b = s.as_bytes();
     let mut i = 0;
-    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
+    while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
         i += 1;
     }
     let mut neg = false;
-    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
-        neg = b[i] == b'-';
+    if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
+        neg = s[i] == b'-';
         i += 1;
     }
     let start = i;
     let mut v: i128 = 0;
-    while i < b.len() && b[i].is_ascii_digit() {
-        v = (v * 10 + (b[i] - b'0') as i128).min(i64::MAX as i128 + 1);
+    while i < s.len() && s[i].is_ascii_digit() {
+        v = (v * 10 + (s[i] - b'0') as i128).min(i64::MAX as i128 + 1);
         i += 1;
     }
-    if i == start || i != b.len() {
-        return Err(format!("invalid integer for --partsize: '{s}'"));
+    if i == start || i != s.len() {
+        let mut m = b"invalid integer for --partsize: '".to_vec();
+        m.extend_from_slice(s);
+        m.push(b'\'');
+        return Err(m);
     }
     let overflow = v > i64::MAX as i128;
     if neg {
@@ -301,10 +333,10 @@ fn parse_size(s: &str) -> Result<u64, String> {
     // partsize*1024 must fit in a signed 32-bit count upstream; the
     // reference rejects <=0, >2097151 and overflows with one message.
     if overflow || v <= 0 || v > 2097151 {
-        return Err("part size is far too large or is not positive".to_string());
+        return Err(b"part size is far too large or is not positive".to_vec());
     }
     if v < 2 {
-        return Err("part size must be at least 2 KiB (to allow for header)".to_string());
+        return Err(b"part size must be at least 2 KiB (to allow for header)".to_vec());
     }
     Ok(v as u64)
 }
@@ -335,8 +367,8 @@ fn run(cli: &Cli) -> u8 {
             if cli.operands.len() > 2 {
                 usage_error("--split takes at most a source filename and destination prefix");
             }
-            let input = PathBuf::from(&cli.operands[0]);
-            let prefix = cli.operands.get(1).map(PathBuf::from);
+            let input = PathBuf::from(cli.operands[0].as_os_str());
+            let prefix = cli.operands.get(1).map(|p| PathBuf::from(p.as_os_str()));
             let mut ev = |e: SplitEvent| match e {
                 SplitEvent::Header { package, total } => {
                     let n = if total == 1 {
@@ -370,7 +402,11 @@ fn run(cli: &Cli) -> u8 {
             if cli.operands.is_empty() {
                 usage_error("--join requires one or more part file arguments");
             }
-            let paths: Vec<PathBuf> = cli.operands.iter().map(PathBuf::from).collect();
+            let paths: Vec<PathBuf> = cli
+                .operands
+                .iter()
+                .map(|p| PathBuf::from(p.as_os_str()))
+                .collect();
             let mut ev = |e: JoinEvent| {
                 let JoinEvent::Header { package, total } = e;
                 let n = if total == 1 {
@@ -430,7 +466,7 @@ fn run(cli: &Cli) -> u8 {
             if cli.operands.len() != 1 {
                 usage_error("--auto requires exactly one part file argument");
             }
-            let part = PathBuf::from(&cli.operands[0]);
+            let part = PathBuf::from(cli.operands[0].as_os_str());
             let out = cli.output.clone().unwrap();
             let mut ev = |e: JoinEvent| {
                 let JoinEvent::Header { package, total } = e;
@@ -500,7 +536,11 @@ fn run(cli: &Cli) -> u8 {
             0
         }
         Command::Discard => {
-            let names: Vec<String> = cli.operands.clone();
+            let names: Vec<String> = cli
+                .operands
+                .iter()
+                .map(|o| o.to_string_lossy().into_owned())
+                .collect();
             for p in discard(&depot, &names) {
                 println!("Deleted {}.", p.display());
             }
