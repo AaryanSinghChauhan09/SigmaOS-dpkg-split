@@ -6,7 +6,7 @@ dpkg-split(1)-compatible .deb archive splitter/joiner (-s/-j/-I/-a/-l/-d)
 
 SigmaOS-dpkg-split is a SigmaOS component. **Language:** rust · **Tier:** 2 · **Stability:** beta
 
-**Provides:** `dpkg-split` `sigmaos-dpkg-split`
+**Provides:** `dpkg-split`, `sigmaos-dpkg-split`
 
 **Depends on:** `SigmaOS-dpkg`
 
