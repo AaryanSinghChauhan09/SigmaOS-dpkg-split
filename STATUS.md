@@ -15,7 +15,7 @@
 
 ## Contract
 
-- Provides:  dpkg-split  sigmaos-dpkg-split
+- Provides:  `dpkg-split`, `sigmaos-dpkg-split`
 - Depends on:  SigmaOS-dpkg
 - Interconnect hook: `tools-sigmaos.sh`
 
