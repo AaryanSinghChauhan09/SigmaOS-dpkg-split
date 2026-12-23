@@ -43,3 +43,7 @@ it cannot collide with the corresponding Debian package.
 
 ## See Also
 - [SigmaOS](https://github.com/AaryanSinghChauhan09/SigmaOS)
+
+## Depends on
+
+- [SigmaOS-dpkg](https://github.com/AaryanSinghChauhan09/SigmaOS-dpkg) — `dpkg`-compatible Debian package manager core for SigmaOS — `.deb` ar
