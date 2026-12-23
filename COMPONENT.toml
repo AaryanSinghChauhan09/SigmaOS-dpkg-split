@@ -4,6 +4,7 @@ tier = 2
 stability = "beta"
 language = "rust"
 description = "dpkg-split(1)-compatible .deb archive splitter/joiner (-s/-j/-I/-a/-l/-d)"
+license = "GPL-3.0-or-later"
 upstream = []
 
 [contract]
