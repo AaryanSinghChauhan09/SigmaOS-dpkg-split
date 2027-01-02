@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! dpkg-split — split/join `.deb` archives into transport-sized parts.
 
