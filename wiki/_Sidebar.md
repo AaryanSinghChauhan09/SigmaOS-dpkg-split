@@ -1,6 +1,7 @@
 ## SigmaOS-dpkg-split
 
 - [Home](Home.md)
+- [Development-Plan](Development-Plan.md) — SigmaOS-dpkg-split — Development Plan
 - [dpkg-split_Wiki](dpkg-split_Wiki.md) — SigmaOS-dpkg-split Component Wiki
 
 ## Fleet
