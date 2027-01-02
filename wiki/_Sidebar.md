@@ -1,6 +1,6 @@
 ## SigmaOS-dpkg-split
 
-- [Home](Home.md) — SigmaOS-dpkg-split Wiki
+- [Home](Home.md)
 - [dpkg-split_Wiki](dpkg-split_Wiki.md) — SigmaOS-dpkg-split Component Wiki
 
 ## Fleet

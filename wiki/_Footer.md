@@ -1,0 +1,1 @@
+**SigmaOS-dpkg-split** · [Repository](https://github.com/AaryanSinghChauhan09/SigmaOS-dpkg-split) · [Issues](https://github.com/AaryanSinghChauhan09/SigmaOS-dpkg-split/issues) · [SigmaOS Wiki](https://github.com/AaryanSinghChauhan09/SigmaOS/wiki)
